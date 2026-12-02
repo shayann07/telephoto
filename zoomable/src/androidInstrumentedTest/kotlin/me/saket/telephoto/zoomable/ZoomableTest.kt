@@ -67,6 +67,7 @@ import assertk.assertions.isGreaterThan
 import assertk.assertions.isLessThan
 import assertk.assertions.isNotEqualTo
 import assertk.assertions.isNotSameInstanceAs
+import assertk.assertions.isNull
 import assertk.assertions.isTrue
 import com.dropbox.dropshots.Dropshots
 import com.google.testing.junit.testparameterinjector.TestParameter
@@ -1102,8 +1103,15 @@ class ZoomableTest {
   @Test fun click_and_long_click_expose_semantics_actions_and_labels() {
     var clickCount = 0
     var longClickCount = 0
+    var lastClickedAt: Offset? = null
+    var lastLongClickedAt: Offset? = null
+    var viewportCenter = Offset.Zero
 
     rule.setContent {
+      val density = LocalDensity.current
+      viewportCenter = with(density) {
+        Offset(200.dp.toPx() / 2f, 300.dp.toPx() / 2f)
+      }
       Box(
         Modifier
           .size(200.dp, 300.dp)
@@ -1111,9 +1119,15 @@ class ZoomableTest {
           .zoomable(
             state = rememberZoomableState(),
             gestures = EnabledZoomGestures.ZoomAndPan,
-            onClick = { clickCount++ },
+            onClick = {
+              clickCount++
+              lastClickedAt = it
+            },
             onClickLabel = "Custom Click",
-            onLongClick = { longClickCount++ },
+            onLongClick = {
+              longClickCount++
+              lastLongClickedAt = it
+            },
             onLongClickLabel = "Custom Long Click",
           )
       )
@@ -1129,6 +1143,7 @@ class ZoomableTest {
     rule.onNodeWithTag("content").performSemanticsAction(SemanticsActions.OnClick)
     rule.runOnIdle {
       assertThat(clickCount).isEqualTo(1)
+      assertThat(lastClickedAt).isEqualTo(viewportCenter)
     }
 
     val onLongClickAction = semantics.config.getOrNull(SemanticsActions.OnLongClick)
@@ -1137,6 +1152,53 @@ class ZoomableTest {
     rule.onNodeWithTag("content").performSemanticsAction(SemanticsActions.OnLongClick)
     rule.runOnIdle {
       assertThat(longClickCount).isEqualTo(1)
+      assertThat(lastLongClickedAt).isEqualTo(viewportCenter)
+    }
+  }
+
+  @Test fun semantic_click_falls_back_to_viewport_center_when_content_bounds_are_empty() {
+    lateinit var state: ZoomableState
+    var lastClickedAt: Offset? = null
+    var lastLongClickedAt: Offset? = null
+    var viewportCenter = Offset.Zero
+
+    rule.setContent {
+      val density = LocalDensity.current
+      viewportCenter = with(density) {
+        Offset(200.dp.toPx() / 2f, 300.dp.toPx() / 2f)
+      }
+      state = rememberZoomableState().apply {
+        setContentLocation(ZoomableContentLocation.Unspecified)
+      }
+      Box(
+        Modifier
+          .size(200.dp, 300.dp)
+          .testTag("content")
+          .zoomable(
+            state = state,
+            onClick = { lastClickedAt = it },
+            onLongClick = { lastLongClickedAt = it },
+          )
+      )
+    }
+
+    rule.runOnIdle {
+      @Suppress("DEPRECATION")
+      assertThat(state.transformedContentBounds).isEqualTo(Rect.Zero)
+    }
+
+    rule.onNodeWithTag("content").performSemanticsAction(SemanticsActions.OnClick)
+    rule.onNodeWithTag("content").performSemanticsAction(SemanticsActions.OnLongClick)
+    rule.runOnIdle {
+      assertThat(lastClickedAt).isEqualTo(viewportCenter)
+      assertThat(lastLongClickedAt).isEqualTo(viewportCenter)
+    }
+
+    @Suppress("DEPRECATION")
+    state.setContentLocation(ZoomableContentLocation.unscaledAndTopLeftAligned(Size(80f, 40f)))
+    rule.onNodeWithTag("content").performSemanticsAction(SemanticsActions.OnClick)
+    rule.runOnIdle {
+      assertThat(lastClickedAt).isEqualTo(Offset(40f, 20f))
     }
   }
 
@@ -1167,11 +1229,181 @@ class ZoomableTest {
     assertThat(onClickAction?.label).isEqualTo("Decorator Click")
 
     val onLongClickAction = semantics.config.getOrNull(SemanticsActions.OnLongClick)
-    assertThat(onLongClickAction?.label).isEqualTo("Decorator Long Click")
+    assertThat(onLongClickAction).isNull()
 
     rule.onNodeWithTag("content").performSemanticsAction(SemanticsActions.OnClick)
     rule.runOnIdle {
       assertThat(clickCount).isEqualTo(1)
+    }
+  }
+
+  @Test fun zoomable_click_labels_decorator_applied_before_zoomable_and_supports_long_click() {
+    var clickCount = 0
+    var longClickCount = 0
+
+    rule.setContent {
+      Box(
+        Modifier
+          .size(200.dp, 300.dp)
+          .testTag("content")
+          .zoomableClickLabels(
+            onClick = "Before Click",
+            onLongClick = "Before Long Click",
+          )
+          .zoomable(
+            state = rememberZoomableState(),
+            onClick = { clickCount++ },
+            onLongClick = { longClickCount++ },
+          )
+      )
+    }
+
+    val semantics = rule.onNodeWithTag("content")
+      .assert(hasClickAction())
+      .fetchSemanticsNode()
+
+    assertThat(semantics.config.getOrNull(SemanticsActions.OnClick)?.label).isEqualTo("Before Click")
+    assertThat(semantics.config.getOrNull(SemanticsActions.OnLongClick)?.label).isEqualTo("Before Long Click")
+
+    rule.onNodeWithTag("content").performSemanticsAction(SemanticsActions.OnClick)
+    rule.onNodeWithTag("content").performSemanticsAction(SemanticsActions.OnLongClick)
+    rule.runOnIdle {
+      assertThat(clickCount).isEqualTo(1)
+      assertThat(longClickCount).isEqualTo(1)
+    }
+  }
+
+  @Test fun zoomable_without_gestures_param_accepts_click_labels() {
+    var clickCount = 0
+    var longClickCount = 0
+
+    rule.setContent {
+      Box(
+        Modifier
+          .size(200.dp, 300.dp)
+          .testTag("content")
+          .zoomable(
+            state = rememberZoomableState(),
+            onClick = { clickCount++ },
+            onClickLabel = "Default Click",
+            onLongClick = { longClickCount++ },
+            onLongClickLabel = "Default Long Click",
+          )
+      )
+    }
+
+    val semantics = rule.onNodeWithTag("content")
+      .assert(hasClickAction())
+      .fetchSemanticsNode()
+
+    assertThat(semantics.config.getOrNull(SemanticsActions.OnClick)?.label).isEqualTo("Default Click")
+    assertThat(semantics.config.getOrNull(SemanticsActions.OnLongClick)?.label).isEqualTo("Default Long Click")
+
+    rule.onNodeWithTag("content").performSemanticsAction(SemanticsActions.OnClick)
+    rule.onNodeWithTag("content").performSemanticsAction(SemanticsActions.OnLongClick)
+    rule.runOnIdle {
+      assertThat(clickCount).isEqualTo(1)
+      assertThat(longClickCount).isEqualTo(1)
+    }
+  }
+
+  @Test fun zoomable_click_labels_update_detach_and_do_not_leak_from_child() {
+    var showChildDecorator by mutableStateOf(true)
+    var childLabel by mutableStateOf("Initial Child Label")
+
+    rule.setContent {
+      Box(
+        Modifier
+          .size(300.dp)
+          .testTag("outer")
+          .zoomable(
+            state = rememberZoomableState(),
+            onClick = {},
+          )
+      ) {
+        Box(
+          Modifier
+            .size(100.dp)
+            .testTag("inner")
+            .then(
+              if (showChildDecorator) {
+                Modifier.zoomableClickLabels(onClick = childLabel)
+              } else {
+                Modifier
+              }
+            )
+            .zoomable(
+              state = rememberZoomableState(),
+              onClick = {},
+            )
+        )
+      }
+    }
+
+    assertThat(
+      rule.onNodeWithTag("outer").fetchSemanticsNode().config.getOrNull(SemanticsActions.OnClick)?.label
+    ).isNull()
+    assertThat(
+      rule.onNodeWithTag("inner").fetchSemanticsNode().config.getOrNull(SemanticsActions.OnClick)?.label
+    ).isEqualTo("Initial Child Label")
+
+    childLabel = "Updated Child Label"
+    assertThat(
+      rule.onNodeWithTag("inner").fetchSemanticsNode().config.getOrNull(SemanticsActions.OnClick)?.label
+    ).isEqualTo("Updated Child Label")
+
+    showChildDecorator = false
+    val detachedAction = rule.onNodeWithTag("inner").fetchSemanticsNode().config.getOrNull(SemanticsActions.OnClick)
+    assertThat(detachedAction?.label).isNull()
+  }
+
+  @Test fun null_click_handlers_do_not_expose_semantics_actions_even_with_labels() {
+    rule.setContent {
+      Box(
+        Modifier
+          .size(200.dp, 300.dp)
+          .testTag("content")
+          .zoomable(
+            state = rememberZoomableState(),
+            onClick = null,
+            onClickLabel = "Ignored Click",
+            onLongClick = null,
+            onLongClickLabel = "Ignored Long Click",
+          )
+          .zoomableClickLabels(
+            onClick = "Decorator Click",
+            onLongClick = "Decorator Long Click",
+          )
+      )
+    }
+
+    val semantics = rule.onNodeWithTag("content").fetchSemanticsNode()
+    assertThat(semantics.config.getOrNull(SemanticsActions.OnClick)).isNull()
+    assertThat(semantics.config.getOrNull(SemanticsActions.OnLongClick)).isNull()
+  }
+
+  @Test fun recomposition_with_updated_click_lambdas_invokes_latest_handler() {
+    var generation by mutableStateOf(1)
+    val observedGenerations = mutableListOf<Int>()
+
+    rule.setContent {
+      val currentGeneration = generation
+      Box(
+        Modifier
+          .size(200.dp, 300.dp)
+          .testTag("content")
+          .zoomable(
+            state = rememberZoomableState(),
+            onClick = { observedGenerations.add(currentGeneration) },
+          )
+      )
+    }
+
+    generation = 2
+    rule.onNodeWithTag("content").performSemanticsAction(SemanticsActions.OnClick)
+    rule.onNodeWithTag("content").performClick()
+    rule.runOnIdle {
+      assertThat(observedGenerations).containsExactly(2, 2)
     }
   }
 
